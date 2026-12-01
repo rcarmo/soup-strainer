@@ -44,8 +44,7 @@ def demote_divs(soup):
 
 def remove_breaks(html):
     """Remove BR tags and replace them with Ps"""
-    patterns.breaks.sub('</p><p>', html)
-    return html
+    return patterns.breaks.sub('</p><p>', html)
     
 
 def cleanup(soup):
