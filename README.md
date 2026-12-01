@@ -7,21 +7,32 @@ A reimplementation of the Readability algorithm using [BeautifulSoup][bs] and [h
 
 It takes HTML and scores the markup structure in an attempt to divine which bits are a human-readable article instead of junk. It then rips out the junk and returns clean(ish) markup containing the most relevant bits of the page.
 
-The Python 3 version supports Python 3.10 or newer with Beautiful Soup 4.13.0 or newer. This floor provides non-recursive tag hashing and formatting for deeply nested documents. For this checkout, create and activate a virtual environment, then install it in editable mode:
+# Requirements
+
+* Python 3.10 or newer
+* [BeautifulSoup][bs] 4.13.0 or newer (earlier versions recurse when hashing or formatting very deeply nested pages)
+* [html5lib][h5] 1.1 or newer, the default parser
+* [lxml][lx] (optional) if you want the faster `lxml` parser
+
+# Installation
+
+Into another project, straight from GitHub:
+
+```sh
+uv pip install git+https://github.com/rcarmo/soup-strainer
+uv pip install "soup-strainer[lxml] @ git+https://github.com/rcarmo/soup-strainer"   # with lxml
+```
+
+For working on this checkout:
 
 ```sh
 uv venv
 . .venv/bin/activate
-uv pip install -e .
+uv pip install -e '.[lxml,test]'
+python -m pytest -q
 ```
 
-To install it into another project straight from GitHub:
-
-```sh
-uv pip install git+https://github.com/rcarmo/soup-strainer
-```
-
-Minimal usage:
+# Usage
 
 ```python
 from strainer import Strainer
@@ -31,11 +42,43 @@ article = Strainer().feed(html)
 print(article.get_text("\n", strip=True))
 ```
 
-`feed()` accepts text or bytes and returns a BeautifulSoup `Tag`. Pass `prettify=True` to receive the wrapper's formatted string instead. The supported parsers are `html5lib` (the default), `lxml`, and `html.parser`; install the `lxml` extra when using the lxml parser. BOM-less UTF-16 and UTF-32 bytes are unsupported; pass text or include a byte-order mark. Byte decoding checks a BOM first, then ISO-2022-JP escape designations, then valid UTF-8, and otherwise leaves decoding to the configured parser. html5lib applies HTML5 encoding rules, while lxml and html.parser use their parser-specific detection behaviour.
+`feed()` accepts text or bytes and returns a BeautifulSoup `Tag`: a `<div>` holding the best-scoring block and the neighbouring blocks that qualify, in page order. If nothing qualifies, it returns the cleaned page body in the same wrapper.
 
-Extraction removes navigation and other unlikely article content, but it is not a sanitiser for untrusted HTML. Do not place its output directly into a security-sensitive context without a dedicated HTML sanitiser and the appropriate policy for that context.
+`Strainer()` takes these options:
 
-The Cython build and vendored copies of BeautifulSoup, chardet, and html5lib were dropped in the Python 3 port. The package now uses the installed versions of BeautifulSoup and html5lib.
+| Option | Default | Effect |
+|---|---|---|
+| `parser` | `"html5lib"` | `"html5lib"`, `"lxml"` or `"html.parser"`; anything else raises `ValueError` |
+| `prettify` | `False` | return the wrapper as a formatted string instead of a `Tag` |
+| `add_score` | `False` | add a `score` attribute to each scored element in the result |
+| `block_threshold` | `25` | minimum text length for a block to be scored |
+| `article_threshold` | `250` | if the first pass returns less markup than this, try again without removing "unlikely" elements |
+
+When you pass bytes, the decoding order is: a byte-order mark, then ISO-2022-JP escape sequences, then valid UTF-8; anything else is left to the parser. html5lib follows the HTML5 encoding rules (so `iso-8859-1` means Windows-1252); `lxml` and `html.parser` use BeautifulSoup's own detection. UTF-16 and UTF-32 without a byte-order mark are not supported, so pass text instead.
+
+Extraction removes navigation and other unlikely article content, but it is **not** a sanitiser for untrusted HTML. Use a dedicated HTML sanitiser before putting the output anywhere security-sensitive.
+
+The package ships type hints (`py.typed`).
+
+## Command-line demo
+
+`demo.py` (in the repository, not the package) extracts an article from a URL or a local file and prints the prettified result:
+
+```sh
+python demo.py https://example.com/some/article
+python demo.py page.html --parser lxml --output article.html
+```
+
+For URLs it uses the charset from the HTTP `Content-Type` header unless the body starts with a byte-order mark, gives up after 30 seconds, and reports network and file errors without a traceback.
+
+# Changes in the Python 3 port
+
+Version 1.0 (2026) is a port to modern Python 3:
+
+* The vendored copies of BeautifulSoup, chardet and html5lib and the Cython build are gone; the package uses the installed libraries and a `pyproject.toml`.
+* The Python 2 version returned an empty document for every page because of a bug in the sibling-extension step; that, and a `<br>` handling bug, are fixed.
+* 1.0.1 keeps whitespace and `<pre>` line breaks, only converts real runs of `<br>` tags, keeps table attributes such as `colspan`, copes with very deeply nested pages, and adds type hints.
+* Scoring is otherwise unchanged from the Python 2 version, and the tests include values generated by running the original code.
 
 # Why another implementation?
 
@@ -44,6 +87,8 @@ Well, most of the modern Python ports/conversions use [lxml][lx], which is fast 
 Since I needed a pure Python solution, I decided to take the bits I needed from the [lxml][lx] implementations, re-factor the code to make it (a lot) easier to maintain, and back-port the whole thing to [BeautifulSoup][bs].
 
 # Didn't BeautifulSoup have trouble parsing bad markup?
+
+(Written in 2013.)
 
 [BeautifulSoup][bs] 3.x used `SGMLParser`, which was noticeably brain-dead on occasion, so yes. And that was one of the reasons it was slow, too.
 
@@ -65,9 +110,9 @@ But [html5lib][h5] handles all sorts of corner cases automatically, so now I hav
 * [nirmalpatel's](http://nirmalpatel.com/fcgi/hn.py)
 * [Sharmila Gopirajan's decruft](http://code.google.com/p/decruft)
 * [mitechie's breadability](https://github.com/mitechie/breadability)
-* [buriy's python-readability](https://github.com/buriy/python-readability) - slighly better than [gfxmonk's](https://github.com/gfxmonk/python-readability) in my tests
+* [buriy's python-readability](https://github.com/buriy/python-readability) - slightly better than [gfxmonk's](https://github.com/gfxmonk/python-readability) in my tests
 * [bndr's node-read](https://github.com/bndr/node-read)
 
-[h5]: http://code.google.com/p/html5lib/
-[bs]: http://www.crummy.com/software/BeautifulSoup/
-[lx]: http://lxml.de
+[h5]: https://github.com/html5lib/html5lib-python
+[bs]: https://www.crummy.com/software/BeautifulSoup/
+[lx]: https://lxml.de
