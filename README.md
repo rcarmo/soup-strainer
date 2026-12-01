@@ -7,9 +7,36 @@ A reimplementation of the Readability algorithm using [BeautifulSoup][bs] and [h
 
 It takes HTML and scores the markup structure in an attempt to divine which bits are a human-readable article instead of junk. It then rips out the junk and returns clean(ish) markup containing the most relevant bits of the page.
 
+The Python 3 version supports Python 3.10 or newer. For this checkout, create and activate a virtual environment, then install it in editable mode:
+
+```sh
+uv venv
+. .venv/bin/activate
+uv pip install -e .
+```
+
+To install it into another project straight from GitHub:
+
+```sh
+uv pip install git+https://github.com/rcarmo/soup-strainer
+```
+
+Minimal usage:
+
+```python
+from strainer import Strainer
+
+article = Strainer().feed(html)
+print(article.get_text("\n", strip=True))
+```
+
+`feed()` accepts text or bytes and returns a BeautifulSoup `Tag`. Pass `prettify=True` to receive the wrapper's formatted string instead. The supported parsers are `html5lib` (the default), `lxml`, and `html.parser`; install the `lxml` extra when using the lxml parser. BOM-less UTF-16 and UTF-32 bytes are unsupported; pass text or include a byte-order mark. Valid UTF-8 bytes are decoded directly. Other bytes are left to the configured BeautifulSoup parser: html5lib applies HTML5 encoding rules, while lxml and html.parser use their parser-specific detection behaviour.
+
+The Cython build and vendored copies of BeautifulSoup, chardet, and html5lib were dropped in the Python 3 port. The package now uses the installed versions of BeautifulSoup and html5lib.
+
 # Why another implementation?
 
-Well, most of the modern Python ports/conversions use [lxml][lx], which is fast and lenient but involves an extra dependency. 
+Well, most of the modern Python ports/conversions use [lxml][lx], which is fast and lenient but involves an extra dependency.
 
 Since I needed a pure Python solution, I decided to take the bits I needed from the [lxml][lx] implementations, re-factor the code to make it (a lot) easier to maintain, and back-port the whole thing to [BeautifulSoup][bs].
 
@@ -26,7 +53,7 @@ But [html5lib][h5] handles all sorts of corner cases automatically, so now I hav
 * More language hints (Portuguese, German, etc.)
 * Score tuning
 * "Learning" (i.e., persistent scoring of successful tag IDs and classes across invocations)
-* URL and HREF handling (i.e., toss in an URL and it will fetch the page by itself, normalizing all HREFs afterwards) -- not done yet simply out of laziness, the utility functions are there
+* URL and HREF handling (i.e., toss in a URL and it will fetch the page by itself, normalizing all HREFs afterwards) -- not done yet simply out of laziness, the utility functions are there
 * Multi-page support (i.e., have it bolt on extra markup by divining links) -- a trifle harder
 
 # Other Implementations

@@ -1,14 +1,12 @@
-#!/usr/bin/env python
+#!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-Module stub
+Public package interface.
 
 Created by: Rui Carmo
 License: MIT (see LICENSE for details)
 """
 
-import os, sys, re, logging
+from .strainer import Strainer
 
-log = logging.getLogger()
-
-from strainer import Strainer
+__all__ = ["Strainer"]
