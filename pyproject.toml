@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "soup-strainer"
-version = "1.0.0"
+version = "1.0.1"
 description = "A Readability-style article extractor built on BeautifulSoup"
 readme = "README.md"
 requires-python = ">=3.10"
@@ -14,8 +14,9 @@ authors = [
     { name = "Rui Carmo" },
 ]
 dependencies = [
-    "beautifulsoup4>=4.12",
+    "beautifulsoup4>=4.13.0",
     "html5lib>=1.1",
+    "webencodings>=0.6.1",
 ]
 
 [project.optional-dependencies]
@@ -24,6 +25,9 @@ test = ["pytest>=7"]
 
 [tool.setuptools.packages.find]
 include = ["strainer*"]
+
+[tool.setuptools.package-data]
+strainer = ["py.typed"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

@@ -543,6 +543,84 @@ def test_page_without_article_falls_back_to_cleaned_body_contents(fixture_text):
     assert "Browse by name or activity" in text
 
 
+def test_feed_preserves_prose_spaces_across_source_lines_and_pre_line_breaks():
+    preformatted = "alpha()\nbeta()\n    gamma()"
+    html = f"""
+    <article>
+      <p>This is a carefully written article with great
+      ones that remain separated when the source line ends. It has enough
+      ordinary prose for extraction to select the content.</p>
+      <pre>{preformatted}</pre>
+    </article>
+    """
+
+    result = Strainer().feed(html)
+
+    assert "great onesthat" not in normalized_text(result)
+    assert "great ones that" in normalized_text(result)
+    assert result.pre.get_text() == preformatted
+
+
+@pytest.mark.parametrize("with_breaks", [False, True])
+def test_feed_handles_deep_documents_without_recursive_break_conversion(with_breaks):
+    breaks = "<br><br>" if with_breaks else " "
+    html = (
+        "<main>" + "<section>" * 1000
+        + f"<p>Deep prose{breaks}that remains extractable across nested sections.</p>"
+        + "</section>" * 1000 + "</main>"
+    )
+
+    result = Strainer().feed(html)
+
+    assert "Deep prose" in normalized_text(result)
+    assert "remains extractable" in normalized_text(result)
+    assert result.find("br") is None
+
+
+def test_prettify_deep_document_uses_iterative_fallback():
+    html = "<main>" + "<section>" * 1000 + (
+        "<p>Deep preformatted output retains content across nested sections.</p>"
+    ) + "</section>" * 1000 + "</main>"
+
+    result = Strainer(prettify=True).feed(html)
+
+    assert isinstance(result, str)
+    assert "Deep preformatted output retains content" in result
+    assert result.lstrip().startswith("<div")
+
+
+def test_feed_does_not_rewrite_br_text_in_attributes_or_rcdata():
+    html = """
+    <article title="literal <br><br>">
+      <p>This article has enough prose to survive extraction while preserving
+      literal break markup in both an attribute and RCDATA content.</p>
+      <textarea>literal <br><br> value</textarea>
+    </article>
+    """
+
+    result = Strainer().feed(html)
+
+    assert result.article["title"] == "literal <br><br>"
+    assert result.textarea.string == "literal <br><br> value"
+
+
+def test_debug_candidate_logging_is_gated_before_formatting(monkeypatch):
+    from strainer import strainer as module
+
+    monkeypatch.setattr(module.log, "isEnabledFor", lambda level: False)
+
+    def fail_debug(*args, **kwargs):
+        raise AssertionError("disabled debug logging was called")
+
+    monkeypatch.setattr(module.log, "debug", fail_debug)
+    result = Strainer().feed(
+        "<article><p>This paragraph contains enough ordinary article prose, "
+        "with context and punctuation, to be scored for extraction.</p></article>"
+    )
+
+    assert normalized_text(result)
+
+
 def test_feed_does_not_return_empty_document_regression(fixture_text):
     result = Strainer().feed(fixture_text("blog_article.html"))
 

@@ -1,8 +1,12 @@
+import gc
 import inspect
+import sys
 import time
+import weakref
 
 from bs4 import BeautifulSoup
 from bs4.element import Tag
+import pytest
 
 from strainer import scorers
 
@@ -101,6 +105,168 @@ def test_equal_paragraphs_aggregate_with_python2_structural_keys():
     assert candidates[article]["score"] == 54
     assert paragraph_record["el"] is next(key for key in candidates if key.name == "p")
     assert scorers.highest(candidates)["el"] is paragraph_record["el"]
+
+
+def test_deep_equal_subtrees_do_not_recurse_during_grouping():
+    subtree = "<section>" * 1000 + "<p>prose, with enough ordinary text for scoring.</p>" + "</section>" * 1000
+    document = soup("<main><div>" + subtree + "</div><div>" + subtree + "</div></main>")
+
+    candidates = scorers.text_blocks(document)
+    winner = scorers.highest(candidates)
+
+    paragraphs = document.find_all("p")
+    assert winner is not None
+    assert candidates[paragraphs[0]]["score"] == candidates[paragraphs[1]]["score"] == 6
+    assert len(candidates) >= 3
+
+
+def test_add_score_annotates_every_equal_occurrence_by_identity():
+    repeated = "same article prose, with enough detail for a stable candidate."
+    document = soup(
+        f'<main><article><p class="article">{repeated}</p>'
+        f'<p class="article">{repeated}</p></article></main>'
+    )
+    candidates = scorers.text_blocks(document)
+    paragraphs = document.find_all("p")
+    shared = candidates[paragraphs[0]]
+    assert shared is candidates[paragraphs[1]]
+
+    scorers.annotate_scores(document, candidates)
+
+    assert paragraphs[0] == paragraphs[1]
+    assert paragraphs[0]["score"] == paragraphs[1]["score"]
+    assert shared["score"] == 81
+
+
+def test_candidate_map_preserves_copy_and_dict_contract():
+    document = soup(
+        '<main><p>ordinary paragraph with enough text for scoring.</p>'
+        '<div><p>another ordinary paragraph with enough text for scoring.</p></div></main>'
+    )
+    candidates = scorers.text_blocks(document)
+
+    copied = candidates.copy()
+    list_snapshot = list(candidates)
+    expected_length = len(candidates)
+
+    assert type(candidates) is dict
+    assert candidates != {}
+    assert len(candidates) == expected_length >= 3
+    assert list_snapshot == list(copied) and len(list_snapshot) == expected_length
+    assert isinstance(copied, dict) and copied != {}
+    assert copied[document.p] is candidates[document.p]
+    copied_item = copied.popitem()
+    assert isinstance(copied_item[0], Tag)
+    copied.clear()
+    assert len(copied) == 0 and copied == {}
+    assert len(candidates) == expected_length
+
+
+def test_candidate_map_update_is_visible_to_structural_aliases():
+    repeated = "equal paragraph prose with enough detail for scoring."
+    document = soup(f"<main><p>{repeated}</p><p>{repeated}</p></main>")
+    first, second = document.find_all("p")
+    candidates = scorers.text_blocks(document)
+    replacement = {"score": 321.0, "el": second}
+
+    candidates.update({second: replacement})
+
+    assert candidates[first] is replacement
+    assert candidates[second] is replacement
+    assert candidates == dict(candidates)
+    assert not candidates != dict(candidates)
+
+
+def test_candidate_index_does_not_keep_discarded_dom_alive():
+    document = soup(
+        "<main><p>paragraph prose with enough text to qualify for scoring.</p></main>"
+    )
+    reference = weakref.ref(document)
+    scorers.text_blocks(document)
+
+    del document
+    gc.collect()
+
+    assert reference() is None
+
+
+def test_text_blocks_does_not_change_process_recursion_limit():
+    original = sys.getrecursionlimit()
+    subtree = "<section>" * 1000 + "<p>deep prose, enough text for scoring.</p>" + "</section>" * 1000
+    document = soup("<main><div>" + subtree + "</div></main>")
+
+    first = scorers.text_blocks(document)
+    second = scorers.text_blocks(soup("<main><p>ordinary prose, enough to score.</p></main>"))
+
+    assert first and second
+    assert sys.getrecursionlimit() == original
+
+
+def test_annotate_empty_candidates_skips_indexing(monkeypatch):
+    document = soup("<main><section><p>deep document content.</p></section></main>")
+
+    def fail_index(*args, **kwargs):
+        raise AssertionError("empty candidates triggered index construction")
+
+    monkeypatch.setattr(scorers, "_index_tree", fail_index)
+
+    assert scorers.annotate_scores(document, {}) is document
+
+
+def test_clear_candidates_before_annotation_writes_no_scores():
+    document = soup(
+        '<main><section><p>candidate prose with enough content for a score.</p></section></main>'
+    )
+    candidates = scorers.text_blocks(document)
+    candidates.clear()
+
+    scorers.annotate_scores(document, candidates)
+
+    assert document.find(score=True) is None
+    assert document.find_all(attrs={"score": True}) == []
+
+
+def test_plain_candidate_map_pop_setdefault_and_popitem_contract():
+    document = soup(
+        '<main><p>ordinary paragraph with enough text for scoring.</p>'
+        '<p>second ordinary paragraph with enough text for scoring.</p></main>'
+    )
+    candidates = scorers.text_blocks(document)
+    existing = next(iter(candidates))
+
+    existing_record = candidates[existing]
+    assert candidates.pop(existing) is existing_record
+    assert existing not in candidates
+    inserted_tag = BeautifulSoup("<p>inserted</p>", "html.parser").p
+    inserted = {"score": 7.0, "el": inserted_tag}
+    assert candidates.setdefault(inserted_tag, inserted) is inserted
+    assert candidates[inserted_tag] is inserted
+    key, value = candidates.popitem()
+    assert isinstance(key, Tag)
+    assert isinstance(value, dict)
+    assert key in (inserted_tag, *document.find_all("p"))
+    copy = candidates.copy()
+    copy_key, copy_value = copy.popitem()
+    assert isinstance(copy_key, Tag)
+    assert isinstance(copy_value, dict)
+
+
+def test_candidate_map_replacement_and_delete_apply_to_all_equal_aliases():
+    repeated = "equal paragraph prose with enough detail for scoring."
+    document = soup(f"<main><p>{repeated}</p><p>{repeated}</p></main>")
+    first, second = document.find_all("p")
+    candidates = scorers.text_blocks(document)
+    replacement = {"score": 123.5, "el": second}
+
+    candidates[second] = replacement
+
+    assert candidates[first] is replacement
+    assert candidates[second] is replacement
+    del candidates[first]
+    assert first not in candidates
+    assert second not in candidates
+    with pytest.raises(KeyError):
+        candidates[second]
 
 
 def test_highest_empty_candidates_is_none():

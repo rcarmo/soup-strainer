@@ -7,12 +7,83 @@ Created by: Rui Carmo
 License: MIT (see LICENSE for details)
 """
 
+import hashlib
+from collections.abc import Mapping
+from typing import Any, TypedDict, cast
+
 from bs4 import BeautifulSoup
 from bs4.element import Comment, Doctype, NavigableString, ProcessingInstruction, Tag
 
 from . import patterns
 
 # scores for individual tags
+class Candidate(TypedDict):
+    score: float
+    el: Tag
+
+
+def _structural_key(root: Tag) -> bytes:
+    """Hash a tree iteratively, avoiding Tag.__eq__ and recursion limits."""
+    digest = hashlib.sha256()
+
+    def write(kind: bytes, value: bytes) -> None:
+        digest.update(kind)
+        digest.update(len(value).to_bytes(8, "big"))
+        digest.update(value)
+
+    stack: list[tuple[Any, bool]] = [(root, False)]
+    while stack:
+        node, closing = stack.pop()
+        if closing:
+            write(b"E", b"")
+            continue
+        if isinstance(node, Tag):
+            write(b"T", (node.name or "").encode("utf-8", "surrogatepass"))
+            write(b"A", b"")
+            for name, value in sorted(node.attrs.items(), key=lambda item: str(item[0])):
+                write(b"N", str(name).encode("utf-8", "surrogatepass"))
+                write(b"V", repr(value).encode("utf-8", "surrogatepass"))
+            write(b"C", b"")
+            stack.append((node, True))
+            stack.extend((child, False) for child in reversed(list(node.children)))
+        else:
+            write(b"S", type(node).__name__.encode("ascii", "ignore"))
+            write(b"X", str(node).encode("utf-8", "surrogatepass"))
+    return digest.digest()
+
+
+class CandidateIndex:
+    """Private iterative grouping metadata for a public plain candidate dict."""
+
+    def __init__(self) -> None:
+        self.records: dict[bytes, Candidate] = {}
+        self.representatives: dict[bytes, Tag] = {}
+        self.by_identity: dict[int, Candidate] = {}
+
+
+CandidateMapping = Mapping[Tag, Candidate]
+
+
+def _index_tree(soup: Tag, candidates: CandidateMapping) -> CandidateIndex:
+    """Build occurrence aliases from current candidates without global state."""
+    index = CandidateIndex()
+    structural_records = {_structural_key(tag): record for tag, record in candidates.items()}
+    for tag, record in candidates.items():
+        structural = _structural_key(tag)
+        index.records[structural] = record
+        index.representatives[structural] = tag
+        index.by_identity[id(tag)] = record
+
+    pending: list[Tag] = [soup]
+    while pending:
+        element = pending.pop()
+        matching = structural_records.get(_structural_key(element))
+        if matching is not None:
+            index.by_identity[id(element)] = matching
+        pending.extend(child for child in element.children if isinstance(child, Tag))
+    return index
+
+
 element_bias = {
     "blockquote": 3,
     "div": 5,
@@ -48,7 +119,14 @@ def semantic(el: Tag) -> int:
     """Score an element based on attribute values."""
     score = 0
     if "class" in el.attrs:
-        for class_name in el.get("class", []):
+        classes = el.get("class")
+        class_values = (
+            [classes] if isinstance(classes, str)
+            else list(classes) if classes is not None
+            else []
+        )
+        for value in class_values:
+            class_name = str(value)
             score -= 25 * len(patterns.negative.findall(class_name))
             score += 25 * len(patterns.positive.findall(class_name))
 
@@ -70,26 +148,32 @@ def singleton(el: Tag) -> int:
     return score
 
 
-def text_blocks(soup: Tag, min_text_length: int = 25) -> dict:
-    """Score document text blocks, preserving Python 2 arithmetic and keys."""
-    candidates = {}
-    by_identity = {}
+def _text_blocks(
+    soup: Tag, min_text_length: int
+) -> tuple[dict[Tag, Candidate], CandidateIndex]:
+    candidates: dict[Tag, Candidate] = {}
+    index = CandidateIndex()
 
-    def candidate(el: Tag) -> dict:
-        key = id(el)
-        if key not in by_identity:
-            # Python 2 aggregated structurally equal Tags. Hash each distinct
-            # object once, then memoise that historical record by identity.
-            record = candidates.get(el)
-            if record is None:
-                record = {"score": singleton(el), "el": el}
-                candidates[el] = record
-            by_identity[key] = record
-        return by_identity[key]
+    def candidate(el: Tag) -> Candidate:
+        identity = id(el)
+        existing = index.by_identity.get(identity)
+        if existing is not None:
+            return existing
+        structural = _structural_key(el)
+        record = index.records.get(structural)
+        if record is None:
+            record = {"score": singleton(el), "el": el}
+            index.records[structural] = record
+            index.representatives[structural] = el
+            candidates[el] = record
+        index.by_identity[identity] = record
+        return record
 
     for el in soup.find_all(patterns.text_blocks):
         parent = el.parent
-        grandparent = parent.parent if parent is not None else None
+        if not isinstance(parent, Tag):
+            continue
+        grandparent = parent.parent if isinstance(parent.parent, Tag) else None
         inner_text = el.get_text(strip=True)
 
         if not inner_text or len(inner_text) < min_text_length:
@@ -108,10 +192,16 @@ def text_blocks(soup: Tag, min_text_length: int = 25) -> dict:
         if grandparent_candidate is not None:
             grandparent_candidate["score"] += score / 2.0
 
+    return candidates, index
+
+
+def text_blocks(soup: Tag, min_text_length: int = 25) -> dict[Tag, Candidate]:
+    """Score text blocks into an independent plain dict."""
+    candidates, _ = _text_blocks(soup, min_text_length)
     return candidates
 
 
-def highest(candidates: dict) -> dict | None:
+def highest(candidates: CandidateMapping) -> Candidate | None:
     """Return the highest-scoring candidate; ties keep insertion order."""
     result = sorted(
         candidates.values(), key=lambda candidate: candidate["score"], reverse=True
@@ -128,7 +218,19 @@ def _container_for_best(el: Tag) -> Tag | None:
     return el if el.name == "body" else None
 
 
-def extend(best_candidate: dict, candidates: dict) -> Tag:
+def _records_by_identity(
+    candidates: CandidateMapping, index: CandidateIndex | None = None
+) -> dict[int, Candidate]:
+    if index is not None:
+        return dict(index.by_identity)
+    return {id(candidate["el"]): candidate for candidate in candidates.values()}
+
+
+def _extend(
+    best_candidate: Candidate,
+    candidates: CandidateMapping,
+    index: CandidateIndex | None = None,
+) -> Tag:
     """Enrich the best candidate with good-ranking siblings."""
     threshold = max(10, best_candidate["score"] * 0.5)
     best = best_candidate["el"]
@@ -142,6 +244,7 @@ def extend(best_candidate: dict, candidates: dict) -> Tag:
         siblings = list(parent.children) if parent is not None else [best]
 
     selected = []
+    by_identity = _records_by_identity(candidates, index)
     for sibling in siblings:
         if isinstance(sibling, (Comment, Doctype, ProcessingInstruction)):
             continue
@@ -151,7 +254,11 @@ def extend(best_candidate: dict, candidates: dict) -> Tag:
             continue
 
         append = container is not None or sibling is best
-        candidate = candidates.get(sibling) if isinstance(sibling, Tag) else None
+        candidate = None
+        if isinstance(sibling, Tag):
+            candidate = by_identity.get(id(sibling))
+            if candidate is None:
+                candidate = candidates.get(sibling)
         if candidate is not None and candidate["score"] >= threshold:
             append = True
 
@@ -173,15 +280,23 @@ def extend(best_candidate: dict, candidates: dict) -> Tag:
     return wrapper
 
 
-def sanitize(
+def extend(best_candidate: Candidate, candidates: CandidateMapping) -> Tag:
+    root = best_candidate["el"]
+    while root.parent is not None:
+        root = root.parent
+    return _extend(best_candidate, candidates, _index_tree(root, candidates))
+
+
+def _sanitize(
     soup: Tag,
-    candidates: dict,
+    candidates: CandidateMapping,
+    index: CandidateIndex | None,
     add_score: bool = False,
     min_text_length: int = 25,
     length_threshold: int = 25,
 ) -> Tag:
     """Remove unnecessary markup with low scores."""
-    by_identity = {id(candidate["el"]): candidate for candidate in candidates.values()}
+    by_identity = _records_by_identity(candidates, index)
     score_snapshot = {
         identity: candidate["score"] for identity, candidate in by_identity.items()
     }
@@ -190,7 +305,7 @@ def sanitize(
         if semantic(header) < 0 or link_density(header) > 0.33:
             header.extract()
 
-    allowed = set()
+    allowed: set[int] = set()
     for el in soup.find_all(patterns.text_groups):
         identity = id(el)
         if identity in allowed:
@@ -232,36 +347,67 @@ def sanitize(
                 el.extract()
 
     if add_score:
-        annotate_scores(soup, candidates)
+        _annotate_scores(soup, candidates, index)
     return soup
 
 
-def annotate_scores(soup: Tag, candidates: dict) -> Tag:
-    """Add candidate scores after extraction and retry decisions are complete."""
+def sanitize(
+    soup: Tag,
+    candidates: CandidateMapping,
+    add_score: bool = False,
+    min_text_length: int = 25,
+    length_threshold: int = 25,
+) -> Tag:
+    return _sanitize(
+        soup, candidates, _index_tree(soup, candidates), add_score,
+        min_text_length, length_threshold,
+    )
+
+
+def _annotate_scores(
+    soup: Tag,
+    candidates: CandidateMapping,
+    index: CandidateIndex | None,
+) -> Tag:
+    """Add candidate scores to occurrences identified before mutation."""
+    if not candidates:
+        return soup
     score_snapshot = {
-        id(candidate["el"]): candidate["score"] for candidate in candidates.values()
+        identity: candidate["score"]
+        for identity, candidate in _records_by_identity(candidates, index).items()
     }
     for el in soup.find_all(True):
         identity = id(el)
         if identity in score_snapshot:
-            el["score"] = score_snapshot[identity] + semantic(el) + aria(el)
+            cast(dict[str, Any], el.attrs)["score"] = (
+                score_snapshot[identity] + semantic(el) + aria(el)
+            )
     for el in soup.find_all(patterns.text_groups):
         if not el.has_attr("score"):
-            el["score"] = score_snapshot.get(id(el), 0) + semantic(el) + aria(el)
+            cast(dict[str, Any], el.attrs)["score"] = (
+                score_snapshot.get(id(el), 0) + semantic(el) + aria(el)
+            )
     return soup
+
+
+def annotate_scores(soup: Tag, candidates: CandidateMapping) -> Tag:
+    """Annotate only live occurrences represented by current candidates."""
+    if not candidates:
+        return soup
+    return _annotate_scores(soup, candidates, _index_tree(soup, candidates))
 
 
 def levenshtein(a: str | bytes, b: str | bytes) -> int:
     """Compute distance with Python 2-like ASCII bytes and safe byte parity."""
-    def units(value: str | bytes) -> tuple:
+    def units(value: str | bytes) -> tuple[str | int, ...]:
         if isinstance(value, bytes):
             return tuple(chr(byte) if byte < 128 else byte for byte in value)
         return tuple(value)
 
-    a, b = units(a), units(b)
-    n, m = len(a), len(b)
+    a_units, b_units = units(a), units(b)
+    n, m = len(a_units), len(b_units)
     if n > m:
-        a, b = b, a
+        a_units, b_units = b_units, a_units
         n, m = m, n
 
     current = list(range(n + 1))
@@ -270,7 +416,7 @@ def levenshtein(a: str | bytes, b: str | bytes) -> int:
         for j in range(1, n + 1):
             add, delete = previous[j] + 1, current[j - 1] + 1
             change = previous[j - 1]
-            if a[j - 1] != b[i - 1]:
+            if a_units[j - 1] != b_units[i - 1]:
                 change += 1
             current[j] = min(add, delete, change)
     return current[n]

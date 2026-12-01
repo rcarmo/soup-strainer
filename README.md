@@ -7,7 +7,7 @@ A reimplementation of the Readability algorithm using [BeautifulSoup][bs] and [h
 
 It takes HTML and scores the markup structure in an attempt to divine which bits are a human-readable article instead of junk. It then rips out the junk and returns clean(ish) markup containing the most relevant bits of the page.
 
-The Python 3 version supports Python 3.10 or newer. For this checkout, create and activate a virtual environment, then install it in editable mode:
+The Python 3 version supports Python 3.10 or newer with Beautiful Soup 4.13.0 or newer. This floor provides non-recursive tag hashing and formatting for deeply nested documents. For this checkout, create and activate a virtual environment, then install it in editable mode:
 
 ```sh
 uv venv
@@ -26,11 +26,14 @@ Minimal usage:
 ```python
 from strainer import Strainer
 
+html = "<main><p>A short but complete article, ready for extraction.</p></main>"
 article = Strainer().feed(html)
 print(article.get_text("\n", strip=True))
 ```
 
-`feed()` accepts text or bytes and returns a BeautifulSoup `Tag`. Pass `prettify=True` to receive the wrapper's formatted string instead. The supported parsers are `html5lib` (the default), `lxml`, and `html.parser`; install the `lxml` extra when using the lxml parser. BOM-less UTF-16 and UTF-32 bytes are unsupported; pass text or include a byte-order mark. Valid UTF-8 bytes are decoded directly. Other bytes are left to the configured BeautifulSoup parser: html5lib applies HTML5 encoding rules, while lxml and html.parser use their parser-specific detection behaviour.
+`feed()` accepts text or bytes and returns a BeautifulSoup `Tag`. Pass `prettify=True` to receive the wrapper's formatted string instead. The supported parsers are `html5lib` (the default), `lxml`, and `html.parser`; install the `lxml` extra when using the lxml parser. BOM-less UTF-16 and UTF-32 bytes are unsupported; pass text or include a byte-order mark. Byte decoding checks a BOM first, then ISO-2022-JP escape designations, then valid UTF-8, and otherwise leaves decoding to the configured parser. html5lib applies HTML5 encoding rules, while lxml and html.parser use their parser-specific detection behaviour.
+
+Extraction removes navigation and other unlikely article content, but it is not a sanitiser for untrusted HTML. Do not place its output directly into a security-sensitive context without a dedicated HTML sanitiser and the appropriate policy for that context.
 
 The Cython build and vendored copies of BeautifulSoup, chardet, and html5lib were dropped in the Python 3 port. The package now uses the installed versions of BeautifulSoup and html5lib.
 

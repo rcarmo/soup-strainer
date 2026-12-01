@@ -52,15 +52,16 @@ class Strainer:
             return buffer.decode("utf-16", errors="replace")
         if buffer.startswith(codecs.BOM_UTF8):
             return buffer.decode("utf-8-sig", errors="replace")
+        try:
+            utf8 = buffer.decode("utf-8")
+        except UnicodeDecodeError:
+            utf8 = None
         if any(marker in buffer for marker in (b"\x1b$@", b"\x1b$B", b"\x1b$(D")):
             try:
                 return buffer.decode("iso-2022-jp")
             except UnicodeDecodeError:
                 pass
-        try:
-            return buffer.decode("utf-8")
-        except UnicodeDecodeError:
-            return buffer
+        return utf8 if utf8 is not None else buffer
 
     def _parse(self, buffer: str | bytes) -> BeautifulSoup:
         """Parse text or let BeautifulSoup decode non-UTF-8 legacy bytes."""
@@ -84,12 +85,75 @@ class Strainer:
         return soup
 
     @staticmethod
-    def _wrap_body(soup: BeautifulSoup) -> Tag:
-        wrapper = soup.new_tag("div")
+    def _wrap_body(soup: Tag) -> Tag:
+        wrapper = BeautifulSoup("", "html.parser").new_tag("div")
         container = soup.body if soup.body is not None else soup
         for child in list(container.children):
             wrapper.append(child)
         return wrapper
+
+    @staticmethod
+    def _format(soup: Tag, prettify: bool) -> Tag | str:
+        if not prettify:
+            return soup
+        try:
+            return soup.prettify()
+        except RecursionError:
+            return Strainer._prettify_iterative(soup)
+
+    @staticmethod
+    def _prettify_iterative(soup: Tag) -> str:
+        import html
+
+        void = {
+            "area", "base", "br", "col", "embed", "hr", "img", "input",
+            "link", "meta", "param", "source", "track", "wbr",
+        }
+        lines: list[str] = []
+        pending: list[tuple[object, int, bool]] = [(soup, 0, False)]
+        while pending:
+            node, depth, closing = pending.pop()
+            if isinstance(node, Tag):
+                indent = "  " * depth
+                if closing:
+                    lines.append(f"{indent}</{node.name}>\n")
+                    continue
+                attrs = []
+                for name, value in node.attrs.items():
+                    rendered = (
+                        " ".join(str(item) for item in value)
+                        if isinstance(value, list)
+                        else str(value)
+                    )
+                    attrs.append(f' {name}="{html.escape(rendered, quote=True)}"')
+                lines.append(f"{indent}<{node.name}{''.join(attrs)}>\n")
+                if node.name not in void:
+                    pending.append((node, depth, True))
+                    pending.extend(
+                        (child, depth + 1, False)
+                        for child in reversed(list(node.children))
+                    )
+            else:
+                text = str(node)
+                if text.strip():
+                    lines.append(f"{'  ' * depth}{html.escape(text)}\n")
+        return "".join(lines)
+
+    @staticmethod
+    def _markup_length(soup: Tag) -> int:
+        try:
+            return len(str(soup))
+        except RecursionError:
+            total = 0
+            pending: list[object] = [soup]
+            while pending:
+                node = pending.pop()
+                if isinstance(node, Tag):
+                    total += len(node.name or "") + 5
+                    pending.extend(reversed(list(node.children)))
+                else:
+                    total += len(str(node))
+            return total
 
     @staticmethod
     def _has_usable_content(soup: Tag) -> bool:
@@ -99,44 +163,47 @@ class Strainer:
         )
 
     def _fallback(self, buffer: str | bytes) -> Tag:
-        fallback = cleaners.cleanup(self._parse(buffer))
+        parsed = cleaners.convert_breaks(self._parse(buffer))
+        fallback = cleaners.cleanup(parsed)
         return self._wrap_body(fallback)
 
     def feed(self, buffer: str | bytes) -> Tag | str:
         """Extract HTML; BOM-less UTF-16/32 and non-UTF8 parser defaults vary."""
         original = self._decode_buffer(buffer)
-        cleaned = cleaners.cleanup(
-            self._parse(cleaners.remove_breaks(cleaners.remove_whitespace(original)))
-        )
-        source = str(cleaners.set_encoding(cleaned))
-
         aggressive = True
         while True:
-            soup = self._parse(source)
+            parsed: Tag = cleaners.convert_breaks(self._parse(original))
+            cleaned: Tag = cleaners.cleanup(parsed)
+            soup = cleaners.set_encoding(cleaned)
             if aggressive:
                 soup = cleaners.remove_unlikely(soup)
             soup = cleaners.demote_divs(soup)
-            candidates = scorers.text_blocks(soup, self.block_threshold)
-            for candidate in candidates.values():
-                log.debug(
-                    ">>> %f: %s",
-                    candidate["score"],
-                    str(candidate["el"])[:80].replace("\n", " "),
-                )
+            candidates, candidate_index = scorers._text_blocks(
+                soup, self.block_threshold
+            )
+            if log.isEnabledFor(logging.DEBUG):
+                for candidate in candidates.values():
+                    log.debug(
+                        ">>> %f: %s",
+                        candidate["score"],
+                        str(candidate["el"])[:80].replace("\n", " "),
+                    )
 
             best_candidate = scorers.highest(candidates)
             if best_candidate:
-                result = scorers.extend(best_candidate, candidates)
+                result = scorers._extend(best_candidate, candidates, candidate_index)
             elif aggressive:
                 aggressive = False
                 continue
             else:
                 clean = self._fallback(original)
-                return clean.prettify() if self.prettify else clean
+                return self._format(clean, self.prettify)
 
-            clean = scorers.sanitize(result, candidates, add_score=False)
+            clean = scorers._sanitize(
+                result, candidates, candidate_index, add_score=False
+            )
             if aggressive and (
-                len(str(clean)) < self.article_threshold
+                self._markup_length(clean) < self.article_threshold
                 or not self._has_usable_content(clean)
             ):
                 aggressive = False
@@ -146,5 +213,5 @@ class Strainer:
                 clean = self._fallback(original)
 
             if self.add_score:
-                scorers.annotate_scores(clean, candidates)
-            return clean.prettify() if self.prettify else clean
+                scorers._annotate_scores(clean, candidates, candidate_index)
+            return self._format(clean, self.prettify)

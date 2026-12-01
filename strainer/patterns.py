@@ -12,7 +12,7 @@ import re
 # cleaning patterns
 
 breaks           = re.compile(r'<br */? *>\s*<br */? *>', re.IGNORECASE | re.ASCII)
-strip_attrs      = [re.compile(attr,re.IGNORECASE | re.ASCII) for attr in ['width', 'height', 'style', '[-a-z]*color', 'background[-a-z]*', 'on*', 'rel']]
+strip_attrs      = [re.compile(attr, re.IGNORECASE | re.ASCII) for attr in [r'^(?:width|height|style|rel)$', r'^[-a-z]*color$', r'^background[-a-z]*$', r'^on']]
 strip_classes    = [re.compile(cls,re.IGNORECASE | re.ASCII) for cls in ['Mso*']]
 strip_tags       = ['head', 'style', 'meta', 'script', 'form', 'link', 'iframe', 'embed']
 formatting_tags  = ['strong', 'em', 'i', 'b', 'sub', 'sup', 'small']
@@ -24,7 +24,14 @@ unlikely      =  re.compile('share|bookmark|adwrapper|ad_wrapper|combx|comment|c
 low_potential = re.compile('and|column|leading|main|outer|principal|shadow', re.IGNORECASE | re.ASCII)
 positive      = re.compile('article|artigo|artikel|body|blog|content|kontent|leading|entry|hentry|heading|main|page|pagination|post|story|text', re.IGNORECASE | re.ASCII)
 negative      = re.compile('adwrapper|ad_wrapper|aside|share|bookmark|button|nav|combx|commerce|comment|connect|collection|kommentar|comentario|com-|contact|editor|facebook|fyre-|foot|footer|footnote|g-plusone|goog|group|inline|hidden|link|linkedin|masthead|media|meta|outbrain|promo|related|scroll|sidebar|share|shoutbox|social|sponsor|shopping|tags|tool|tweet|twitter|widget', re.IGNORECASE | re.ASCII)
-significant_children = re.compile('a|blockquote|dl|div|img|ol|p|pre|table|th|td|ul', re.IGNORECASE)
+phrasing_tags = {
+    'a', 'abbr', 'area', 'audio', 'b', 'bdi', 'bdo', 'br', 'button', 'canvas',
+    'cite', 'code', 'data', 'datalist', 'del', 'dfn', 'em', 'embed', 'i', 'iframe',
+    'img', 'input', 'ins', 'kbd', 'label', 'map', 'mark', 'math', 'meter', 'noscript',
+    'object', 'output', 'picture', 'progress', 'q', 'ruby', 's', 'samp', 'script',
+    'select', 'slot', 'small', 'span', 'strong', 'sub', 'sup', 'svg', 'template',
+    'textarea', 'time', 'u', 'var', 'video', 'wbr',
+}
 text_groups   = ['div', 'section', 'table', 'th', 'td', 'ul']
 text_blocks   = ['a', 'div', 'li', 'ol', 'p']
 emphasised    = ['p', 'img', 'li', 'a', 'embed', 'input', 'small', 'th']
